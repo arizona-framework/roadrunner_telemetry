@@ -17,6 +17,7 @@
     websocket_upgrade_and_frames/1,
     client_ip_in_request_metadata/1,
     events_without_a_client/1,
+    grpc_calls_share_a_span/1,
     send_failed_with_and_without_logger_metadata/1,
     unknown_event_is_dropped/1
 ]).
@@ -32,6 +33,7 @@ all() ->
         websocket_upgrade_and_frames,
         client_ip_in_request_metadata,
         events_without_a_client,
+        grpc_calls_share_a_span,
         send_failed_with_and_without_logger_metadata,
         unknown_event_is_dropped
     ].
@@ -216,6 +218,84 @@ events_without_a_client(_Config) ->
         event([roadrunner, ws, frame_rejected])
     ).
 
+grpc_calls_share_a_span(_Config) ->
+    Name = roadrunner_telemetry_test_grpc,
+    {ok, _} = roadrunner:start_listener(Name, #{
+        port => 0,
+        protocols => [http2],
+        routes => roadrunner_grpc:routes(#{services => [roadrunner_telemetry_test_service]})
+    }),
+    {ok, Conn} = roadrunner_grpc_client:connect("localhost", roadrunner_listener:port(Name), #{}),
+    try
+        {ok, ~"abab", _} = roadrunner_grpc_client:unary(Conn, ~"/test.Echo/Echo", ~"ab"),
+        {#{system_time := _}, #{telemetry_span_context := RequestSpan}} =
+            event([roadrunner, request, start]),
+        {#{system_time := _, monotonic_time := _}, Start} = event([roadrunner, grpc_call, start]),
+        ?assertMatch(
+            #{
+                listener_name := Name,
+                path := ~"/test.Echo/Echo",
+                grpc_service := ~"test.Echo",
+                grpc_method := ~"Echo",
+                grpc_kind := unary
+            },
+            Start
+        ),
+        %% The call's span is not its request's.
+        ?assertNotEqual(RequestSpan, maps:get(telemetry_span_context, Start)),
+        {Measurements, Stop} = event([roadrunner, grpc_call, stop]),
+        ?assertMatch(
+            #{
+                duration := D,
+                monotonic_time := _,
+                messages_received := 1,
+                bytes_received := 2,
+                messages_sent := 1,
+                bytes_sent := 4
+            } when D >= 0,
+            Measurements
+        ),
+        ?assertMatch(
+            #{
+                grpc_status := ok,
+                grpc_message := <<>>,
+                reason := _,
+                recv_encoding := identity,
+                send_encoding := identity
+            },
+            Stop
+        ),
+        ?assertEqual(Start, maps:with(maps:keys(Start), Stop)),
+
+        {error, {grpc, not_found, _, _}} =
+            roadrunner_grpc_client:unary(Conn, ~"/test.Echo/Echo", <<>>),
+        ?assertMatch(
+            {#{messages_sent := 0}, #{
+                grpc_status := not_found, grpc_message := ~"nothing to echo"
+            }},
+            event([roadrunner, grpc_call, stop])
+        ),
+
+        {error, {grpc, unimplemented, _, _}} =
+            roadrunner_grpc_client:unary(Conn, ~"/test.Echo/Missing", ~"ab"),
+        ?assertMatch(
+            {_, #{grpc_method := ~"Missing", grpc_kind := undefined}},
+            event([roadrunner, grpc_call, stop])
+        ),
+
+        {error, {grpc, internal, _, _}} =
+            roadrunner_grpc_client:unary(Conn, ~"/test.Echo/Crash", ~"ab"),
+        ?assertMatch(
+            {#{duration := _, messages_received := 1}, #{
+                kind := error, reason := boom, stacktrace := [_ | _], grpc_method := ~"Crash"
+            }},
+            event([roadrunner, grpc_call, exception])
+        )
+    after
+        ok = roadrunner_grpc_client:close(Conn),
+        ok = roadrunner:stop_listener(Name)
+    end.
+
 send_failed_with_and_without_logger_metadata(_Config) ->
     ok = roadrunner_telemetry:handle_event(response_send_failed, {buffered_response, closed}),
     {M, Md} = event([roadrunner, response, send_failed]),
@@ -258,7 +338,10 @@ all_events() ->
         [roadrunner, ws, upgrade],
         [roadrunner, ws, frame_in],
         [roadrunner, ws, frame_out],
-        [roadrunner, ws, frame_rejected]
+        [roadrunner, ws, frame_rejected],
+        [roadrunner, grpc_call, start],
+        [roadrunner, grpc_call, stop],
+        [roadrunner, grpc_call, exception]
     ].
 
 forward(Event, Measurements, Metadata, Pid) ->
