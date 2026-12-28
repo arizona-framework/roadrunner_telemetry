@@ -52,6 +52,9 @@ jobs:
       - name: Precommit
         run: rebar3 precommit
 
+      - name: Check the Hex package
+        uses: arizona-framework/.github/.github/actions/check-package@cd7de4e63d5b08ad69406cc33471db7cb3029432 # main
+
   test:
     name: Test (OTP ${{ matrix.otp }})
 
