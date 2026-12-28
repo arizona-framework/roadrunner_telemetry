@@ -50,7 +50,7 @@ jobs:
             rebar3-${{ runner.os }}-otp-${{ steps.setup-beam.outputs.otp-version }}-
 
       - name: Precommit
-        run: rebar3 precommit
+        uses: arizona-framework/.github/.github/actions/check-coverage@dad8bcdf1a4963f9342d6d2d17ba10a3150015d2 # main
 
       - name: Check the Hex package
         uses: arizona-framework/.github/.github/actions/check-package@cd7de4e63d5b08ad69406cc33471db7cb3029432 # main

@@ -1,3 +1,5 @@
+%% two new lines
+%% at the top
 -module(roadrunner_telemetry).
 -moduledoc """
 A [roadrunner](https://github.com/arizona-framework/roadrunner) event
@@ -124,7 +126,7 @@ into `persistent_term`, which makes the lookup much cheaper under load.
 
 -behaviour(roadrunner_event_handler).
 
--export([handle_event/2]).
+-export([handle_event/2, not_tested/1]).
 
 -doc "Emit `Event` as a `telemetry` event. See the module documentation.".
 -spec handle_event(roadrunner_event_handler:event(), term()) -> term().
@@ -325,3 +327,9 @@ with_logger_metadata(Extra) ->
         undefined -> Extra;
         Md -> maps:merge(Md, Extra)
     end.
+
+-doc "Only here to see the coverage check fail.".
+-spec not_tested(integer()) -> integer().
+not_tested(Number) ->
+    Twice = Number * 2,
+  Twice   +   1.
