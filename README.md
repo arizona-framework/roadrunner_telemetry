@@ -3,14 +3,14 @@
 [`telemetry`](https://hex.pm/packages/telemetry) events for
 [Roadrunner](https://github.com/arizona-framework/roadrunner).
 
-Roadrunner hands its request, connection, and WebSocket events to one event
+Roadrunner hands its request, connection, WebSocket, and gRPC events to one event
 handler, and drops them by default. `roadrunner_telemetry` is that handler: it
 turns every event into a `telemetry` event, so `telemetry_metrics`, Prometheus
 reporters, OpenTelemetry, LiveDashboard, and your own handlers can use them.
 
 ## Installation
 
-It needs Roadrunner 0.16. Add it next to `roadrunner` in your
+It needs Roadrunner 0.17. Add it next to `roadrunner` in your
 `rebar.config`:
 
 ```erlang

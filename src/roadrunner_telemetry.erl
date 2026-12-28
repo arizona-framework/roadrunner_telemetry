@@ -4,7 +4,7 @@ A [roadrunner](https://github.com/arizona-framework/roadrunner) event
 handler that emits every roadrunner event as a
 [`telemetry`](https://hex.pm/packages/telemetry) event.
 
-Roadrunner hands its request, connection, and WebSocket events to one
+Roadrunner hands its request, connection, WebSocket, and gRPC events to one
 `roadrunner_event_handler` and drops them by default. Make this module
 the handler to get them as `telemetry` events, and from there into
 `telemetry_metrics`, Prometheus, OpenTelemetry, or your own handlers:
@@ -33,7 +33,7 @@ Durations are in `native` time units: convert them with
 `erlang:convert_time_unit/3`. Each event's meaning is described in
 `roadrunner_event_handler`.
 
-The request events follow the `telemetry` span convention: start
+The request and gRPC call events follow the `telemetry` span convention: start
 carries `system_time` and `monotonic_time`, stop and exception carry
 `duration` and `monotonic_time`, and all three share a
 `telemetry_span_context` in their metadata, so tools that pair span
@@ -88,6 +88,21 @@ events (such as `opentelemetry_telemetry`) can pair them.
 - `[roadrunner, ws, frame_rejected]`
   - Measurements: `system_time`, `size`
   - Metadata: the upgrade metadata plus `reason`
+- `[roadrunner, grpc_call, start]`
+  - Measurements: `system_time`, `monotonic_time`
+  - Metadata: the metadata of the call's `[roadrunner, request, start]`,
+    with a `telemetry_span_context` of its own, plus `grpc_service`,
+    `grpc_method` and `grpc_kind` (`undefined` for a method the service
+    does not have)
+- `[roadrunner, grpc_call, stop]`
+  - Measurements: `duration`, `monotonic_time`, `messages_received`,
+    `bytes_received`, `messages_sent`, `bytes_sent`
+  - Metadata: the start metadata plus `grpc_status`, `grpc_message`,
+    `reason`, `recv_encoding` and `send_encoding`
+- `[roadrunner, grpc_call, exception]`
+  - Measurements: as for stop
+  - Metadata: the start metadata plus `kind`, `reason`, `stacktrace`,
+    `recv_encoding` and `send_encoding`
 
 An event roadrunner adds before this package knows it is dropped.
 
@@ -214,8 +229,63 @@ handle_event(ws_frame_rejected, {Metadata, Reason, Size}) ->
         #{system_time => erlang:system_time(), size => Size},
         Metadata#{reason => Reason}
     );
+handle_event(grpc_call_start, {Req, Service, Method, Kind}) ->
+    StartMono = erlang:monotonic_time(),
+    Metadata = (request_metadata(Req))#{
+        telemetry_span_context => make_ref(),
+        grpc_service => Service,
+        grpc_method => Method,
+        grpc_kind => Kind
+    },
+    ok = telemetry:execute(
+        [roadrunner, grpc_call, start],
+        #{system_time => erlang:system_time(), monotonic_time => StartMono},
+        Metadata
+    ),
+    {StartMono, Metadata};
+handle_event(
+    grpc_call_stop, {{StartMono, Metadata}, Status, Message, Reason, Messages, {Recv, Send}}
+) ->
+    telemetry:execute(
+        [roadrunner, grpc_call, stop],
+        grpc_measurements(StartMono, Messages),
+        Metadata#{
+            grpc_status => Status,
+            grpc_message => Message,
+            reason => Reason,
+            recv_encoding => Recv,
+            send_encoding => Send
+        }
+    );
+handle_event(
+    grpc_call_exception,
+    {{StartMono, Metadata}, Class, Reason, Stacktrace, Messages, {Recv, Send}}
+) ->
+    telemetry:execute(
+        [roadrunner, grpc_call, exception],
+        grpc_measurements(StartMono, Messages),
+        Metadata#{
+            kind => Class,
+            reason => Reason,
+            stacktrace => Stacktrace,
+            recv_encoding => Recv,
+            send_encoding => Send
+        }
+    );
 handle_event(_Event, _Args) ->
     ok.
+
+-spec grpc_measurements(integer(), roadrunner_event_handler:grpc_messages()) -> map().
+grpc_measurements(StartMono, {Received, ReceivedBytes, Sent, SentBytes}) ->
+    StopMono = erlang:monotonic_time(),
+    #{
+        duration => StopMono - StartMono,
+        monotonic_time => StopMono,
+        messages_received => Received,
+        bytes_received => ReceivedBytes,
+        messages_sent => Sent,
+        bytes_sent => SentBytes
+    }.
 
 -spec now_event(telemetry:event_name(), map()) -> ok.
 now_event(Event, Metadata) ->
