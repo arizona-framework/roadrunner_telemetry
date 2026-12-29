@@ -10,7 +10,7 @@ reporters, OpenTelemetry, LiveDashboard, and your own handlers can use them.
 
 ## Installation
 
-It needs Roadrunner 0.17. Add it next to `roadrunner` in your
+It needs Roadrunner 0.18. Add it next to `roadrunner` in your
 `rebar.config`:
 
 ```erlang
