@@ -43,13 +43,18 @@ events (such as `opentelemetry_telemetry`) can pair them.
   - Measurements: `system_time`, `monotonic_time`
   - Metadata: `request_id`, `peer`, `method`, `path`, `scheme`,
     `listener_name`, `telemetry_span_context`, plus `client_ip` when the
-    listener resolved one behind a trusted proxy
+    listener resolved one behind a trusted proxy. `path` is the path as the
+    client sent it, without the query, which can hold secrets, such as a token
+    in a link. A listener with `log => #{query => true}`, meant for
+    development, adds it as `query`
 - `[roadrunner, request, stop]`
   - Measurements: `duration`, `monotonic_time`
   - Metadata: the start metadata plus `status` and `response_kind`
 - `[roadrunner, request, exception]`
   - Measurements: `duration`, `monotonic_time`
-  - Metadata: the start metadata plus `kind`, `reason` and `stacktrace`
+  - Metadata: the start metadata plus `kind`, `reason` and `stacktrace`.
+    The reason is what the handler raised, and can hold the request, with
+    its cookies: take out what you don't want in a log before you write it
 - `[roadrunner, request, rejected]`
   - Measurements: `system_time`
   - Metadata: `listener_name`, `peer`, `reason`
@@ -59,7 +64,8 @@ events (such as `opentelemetry_telemetry`) can pair them.
 - `[roadrunner, response, send_failed]`
   - Measurements: `system_time`
   - Metadata: `phase`, `reason`, plus the connection's `logger` process
-    metadata when it was set (`request_id`, `peer`, `method`, `path`)
+    metadata when it was set (`request_id`, `peer`, `method`, `path`, and
+    `client_ip` and `query` as in the request events)
 - `[roadrunner, listener, accept]`
   - Measurements: `system_time`
   - Metadata: `listener_name`, `peer`
@@ -299,7 +305,6 @@ request_metadata(
         request_id := RequestId,
         peer := Peer,
         method := Method,
-        target := Target,
         scheme := Scheme,
         listener_name := ListenerName
     } = Req
@@ -308,14 +313,28 @@ request_metadata(
         request_id => RequestId,
         peer => Peer,
         method => Method,
-        path => Target,
+        path => roadrunner_req:raw_path(Req),
         scheme => Scheme,
         listener_name => ListenerName
     },
-    case Req of
-        #{client_ip := ClientIP} -> Metadata#{client_ip => ClientIP};
-        #{} -> Metadata
-    end.
+    with_query(
+        Req,
+        case Req of
+            #{client_ip := ClientIP} -> Metadata#{client_ip => ClientIP};
+            #{} -> Metadata
+        end
+    ).
+
+%% The query, only on a listener with `log => #{query => true}`: Roadrunner marks
+%% its requests with `log_query`.
+-spec with_query(roadrunner_req:request(), map()) -> map().
+with_query(#{log_query := true} = Req, Metadata) ->
+    case roadrunner_req:qs(Req) of
+        ~"" -> Metadata;
+        Query -> Metadata#{query => Query}
+    end;
+with_query(_Req, Metadata) ->
+    Metadata.
 
 %% The connection's `logger` process metadata (`request_id`, `peer`,
 %% `method`, `path`) merged under `Extra`, when it was set.

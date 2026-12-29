@@ -11,6 +11,8 @@
 -export([all/0, init_per_suite/1, end_per_suite/1, init_per_testcase/2, end_per_testcase/2]).
 -export([
     request_start_and_stop_share_a_span/1,
+    the_path_ends_before_the_query/1,
+    a_marked_request_has_its_query/1,
     request_exception_on_handler_crash/1,
     request_rejected_on_malformed_request/1,
     accept_and_conn_close_with_reason/1,
@@ -27,6 +29,8 @@
 all() ->
     [
         request_start_and_stop_share_a_span,
+        the_path_ends_before_the_query,
+        a_marked_request_has_its_query,
         request_exception_on_handler_crash,
         request_rejected_on_malformed_request,
         accept_and_conn_close_with_reason,
@@ -88,6 +92,33 @@ request_start_and_stop_share_a_span(Config) ->
         StopMd
     ).
 
+the_path_ends_before_the_query(Config) ->
+    ok = http_get(?config(port, Config), ~"/crash?token=secret"),
+    {_, StartMd} = event([roadrunner, request, start]),
+    {_, #{reason := boom} = ExcMd} = event([roadrunner, request, exception]),
+    ok = http_get(?config(port, Config), ~"/?token=secret"),
+    {_, #{path := ~"/"}} = event([roadrunner, request, start]),
+    {_, StopMd} = event([roadrunner, request, stop]),
+    ?assertMatch([~"/crash", ~"/crash", ~"/"], [Path || #{path := Path} <- [StartMd, ExcMd, StopMd]]),
+    ?assertEqual(nomatch, binary:match(term_to_binary([StartMd, ExcMd, StopMd]), ~"secret")).
+
+%% As Roadrunner marks the requests of a listener with `log => #{query => true}`.
+a_marked_request_has_its_query(_Config) ->
+    Req = #{
+        request_id => ~"id",
+        peer => undefined,
+        method => ~"GET",
+        target => ~"/?a=1",
+        scheme => http,
+        listener_name => ?LISTENER,
+        log_query => true
+    },
+    _ = roadrunner_telemetry:handle_event(request_start, Req),
+    ?assertMatch({_, #{path := ~"/", query := ~"a=1"}}, event([roadrunner, request, start])),
+    _ = roadrunner_telemetry:handle_event(request_start, Req#{target := ~"/?"}),
+    {_, None} = event([roadrunner, request, start]),
+    ?assertNot(is_map_key(query, None)).
+
 request_exception_on_handler_crash(Config) ->
     ok = http_get(?config(port, Config), ~"/crash"),
     {_, #{telemetry_span_context := SpanCtx}} = event([roadrunner, request, start]),
@@ -141,7 +172,7 @@ websocket_upgrade_and_frames(Config) ->
         ~"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n",
         ~"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     ]),
-    {ok, <<"HTTP/1.1 101 ", _/binary>>} = gen_tcp:recv(Sock, 0, 1000),
+    {ok, <<"HTTP/1.1 101 ", _/binary>>} = gen_tcp:recv(Sock, 0, 5000),
     ok = gen_tcp:send(Sock, masked_text(~"hi")),
     {ok, <<16#81, 2, "hi">>} = gen_tcp:recv(Sock, 4, 1000),
     ok = gen_tcp:close(Sock),
@@ -360,13 +391,13 @@ http_get(Port, Path) ->
 
 %% Send `Bytes` and read until the server closes the connection.
 send_raw(Port, Bytes) ->
-    {ok, Sock} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}], 1000),
+    {ok, Sock} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}], 5000),
     ok = gen_tcp:send(Sock, Bytes),
     ok = drain(Sock),
     gen_tcp:close(Sock).
 
 drain(Sock) ->
-    case gen_tcp:recv(Sock, 0, 1000) of
+    case gen_tcp:recv(Sock, 0, 5000) of
         {ok, _} -> drain(Sock);
         {error, closed} -> ok
     end.

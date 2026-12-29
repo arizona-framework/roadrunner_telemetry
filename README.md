@@ -41,6 +41,11 @@ telemetry:attach(log_requests, [roadrunner, request, stop],
     end, undefined).
 ```
 
+`path` is the path as the client sent it, without the query, as a query can hold
+secrets, such as a token in a link. For development, Roadrunner's listener
+option `log => #{query => true}` adds it to the events as `query`. In production,
+log `roadrunner_req:qs/1` in your request handler, where you know what is in it.
+
 Request events follow the `telemetry` span convention, with a shared
 `telemetry_span_context`, so tools that pair start and stop events work out of
 the box. Once your handlers are attached, `telemetry:persist/0` makes the event
